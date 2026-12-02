@@ -38,6 +38,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #endif
 
 #include <QCommandLineParser>
+#include <QEventLoop>
 #include <QMap>
 #include <QSurfaceFormat>
 
@@ -76,7 +77,7 @@ int real_main(int argc, char *argv[])
 	QGuiApplication::setOrganizationName("Chiaki");
 	QGuiApplication::setApplicationName("Chiaki");
 	QGuiApplication::setApplicationVersion(CHIAKI_VERSION);
-	QGuiApplication::setApplicationDisplayName("chiaki-ng");
+	QGuiApplication::setApplicationDisplayName("Noctis Stream");
 #if defined(Q_OS_MACOS)
 	// Use a plain CAMetalLayer for Vulkan windows. Qt's own layer presents in step with each
 	// live resize, but our swapchain presents from the render thread, so every resize step
@@ -155,6 +156,9 @@ int real_main(int argc, char *argv[])
 	
 	QStringList cmds;
 	cmds.append("stream");
+	cmds.append("psn-stream");
+	cmds.append("auto-register");
+	cmds.append("pin-register");
 	cmds.append("list");
 #ifdef CHIAKI_ENABLE_CLI
 	cmds.append(cli_commands.keys());
@@ -167,6 +171,9 @@ int real_main(int argc, char *argv[])
 
 	QCommandLineOption profile_option("profile", "", "profile", "Configuration profile");
 	parser.addOption(profile_option);
+
+	QCommandLineOption ps4_option("ps4", "Target a PS4 console instead of PS5 (for psn-stream, auto-register, pin-register).");
+	parser.addOption(ps4_option);
 
 	QCommandLineOption stream_exit_option("exit-app-on-stream-exit", "Exit the GUI application when the stream session ends.");
 	parser.addOption(stream_exit_option);
@@ -318,6 +325,154 @@ int real_main(int argc, char *argv[])
 				parser.isSet(stretch_option));
 
 		return RunStream(app, connect_info);
+	}
+	if(args[0] == "psn-stream")
+	{
+		if(args.length() < 2)
+		{
+			fprintf(stderr, "Usage: chiaki psn-stream <duid> [nickname] [--ps4] [--fullscreen|--zoom|--stretch]\n");
+			return 1;
+		}
+		Settings *active_settings = use_alt_settings ? &alt_settings : &settings;
+		QString duid = args[1];
+		QString nickname = args.length() >= 3 ? args[2] : QString();
+		ChiakiTarget target = parser.isSet(ps4_option) ? CHIAKI_TARGET_PS4_10 : CHIAKI_TARGET_PS5_1;
+		QByteArray morning;
+		QByteArray regist_key;
+		bool found = false;
+		for(const auto &temphost : active_settings->GetRegisteredHosts())
+		{
+			if((!nickname.isEmpty() && temphost.GetServerNickname() == nickname)
+				|| (nickname.isEmpty() && chiaki_target_is_ps5(temphost.GetTarget()) == chiaki_target_is_ps5(target)))
+			{
+				found = true;
+				nickname = temphost.GetServerNickname();
+				morning = temphost.GetRPKey();
+				regist_key = temphost.GetRPRegistKey();
+				target = temphost.GetTarget();
+				break;
+			}
+		}
+		if(!found)
+		{
+			fprintf(stderr, "No registered credentials found for '%s'\n", nickname.toUtf8().constData());
+			return 1;
+		}
+		QString initial_login_passcode = parser.value(passcode_option);
+		StreamSessionConnectInfo connect_info(
+				active_settings,
+				target,
+				QString(),
+				std::move(nickname),
+				std::move(regist_key),
+				std::move(morning),
+				std::move(initial_login_passcode),
+				std::move(duid),
+				false,
+				parser.isSet(fullscreen_option),
+				parser.isSet(zoom_option),
+				parser.isSet(stretch_option));
+		return RunStream(app, connect_info);
+	}
+	if(args[0] == "auto-register")
+	{
+		if(args.length() < 2)
+		{
+			fprintf(stderr, "Usage: chiaki auto-register <duid> [nickname] [--ps4]\n");
+			return 1;
+		}
+		Settings *active_settings = use_alt_settings ? &alt_settings : &settings;
+		QString duid = args[1];
+		QString nickname = args.length() >= 3 ? args[2] : QString();
+		ChiakiTarget target = parser.isSet(ps4_option) ? CHIAKI_TARGET_PS4_10 : CHIAKI_TARGET_PS5_1;
+		StreamSessionConnectInfo connect_info(
+				active_settings,
+				target,
+				QString(),
+				std::move(nickname),
+				QByteArray(),
+				QByteArray(),
+				QString(),
+				std::move(duid),
+				true,
+				false,
+				false,
+				false);
+		return RunStream(app, connect_info);
+	}
+	if(args[0] == "pin-register")
+	{
+		if(args.length() < 4)
+		{
+			fprintf(stderr, "Usage: chiaki pin-register <host> <psn_account_id_b64> <pin> [--ps4]\n");
+			return 1;
+		}
+		Settings *active_settings = use_alt_settings ? &alt_settings : &settings;
+		QByteArray host_bytes = args[1].toUtf8();
+		QByteArray account_id = QByteArray::fromBase64(args[2].toUtf8());
+		if(account_id.size() != CHIAKI_PSN_ACCOUNT_ID_SIZE)
+		{
+			fprintf(stderr, "Invalid base64 PSN account ID (expected %d bytes, got %d)\n",
+					CHIAKI_PSN_ACCOUNT_ID_SIZE, (int)account_id.size());
+			return 1;
+		}
+		ChiakiRegistInfo info = {};
+		info.host = host_bytes.constData();
+		info.target = parser.isSet(ps4_option) ? CHIAKI_TARGET_PS4_10 : CHIAKI_TARGET_PS5_1;
+		info.broadcast = false;
+		info.pin = (uint32_t)args[3].toULong();
+		info.console_pin = 0;
+		info.holepunch_info = nullptr;
+		info.rudp = nullptr;
+		info.psn_online_id = nullptr;
+		memcpy(info.psn_account_id, account_id.constData(), CHIAKI_PSN_ACCOUNT_ID_SIZE);
+
+		struct PinRegistState {
+			QEventLoop loop;
+			bool ok = false;
+			RegisteredHost rhost;
+		} state;
+
+		ChiakiLog rlog;
+		chiaki_log_init(&rlog, CHIAKI_LOG_ALL & ~CHIAKI_LOG_VERBOSE, chiaki_log_cb_print, nullptr);
+		ChiakiRegist regist;
+		ChiakiErrorCode rerr = chiaki_regist_start(&regist, &rlog, &info, [](ChiakiRegistEvent *event, void *user) {
+			auto *st = static_cast<PinRegistState *>(user);
+			if(event->type == CHIAKI_REGIST_EVENT_TYPE_FINISHED_SUCCESS && event->registered_host)
+			{
+				st->rhost = RegisteredHost(*event->registered_host);
+				st->ok = true;
+				QMetaObject::invokeMethod(&st->loop, &QEventLoop::quit, Qt::QueuedConnection);
+			}
+			else if(event->type == CHIAKI_REGIST_EVENT_TYPE_FINISHED_FAILED || event->type == CHIAKI_REGIST_EVENT_TYPE_FINISHED_CANCELED)
+			{
+				st->ok = false;
+				QMetaObject::invokeMethod(&st->loop, &QEventLoop::quit, Qt::QueuedConnection);
+			}
+		}, &state);
+		if(rerr != CHIAKI_ERR_SUCCESS)
+		{
+			fprintf(stderr, "Failed to start registration: %s\n", chiaki_error_string(rerr));
+			return 1;
+		}
+		state.loop.exec();
+		chiaki_regist_fini(&regist);
+		if(!state.ok)
+		{
+			fprintf(stderr, "Registration failed\n");
+			return 1;
+		}
+		active_settings->AddRegisteredHost(state.rhost);
+		ManualHost mhost;
+		mhost.SetHost(args[1]);
+		mhost.Register(state.rhost);
+		active_settings->SetManualHost(mhost);
+		active_settings->Sync();
+		fprintf(stdout, "NOCTIS_REGIST_OK:%s|%s\n",
+				state.rhost.GetServerNickname().toUtf8().constData(),
+				state.rhost.GetServerMAC().ToString().toUtf8().constData());
+		fflush(stdout);
+		return 0;
 	}
 #ifdef CHIAKI_ENABLE_CLI
 	else if(cli_commands.contains(args[0]))

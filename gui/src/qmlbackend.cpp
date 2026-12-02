@@ -1479,12 +1479,16 @@ void QmlBackend::autoRegister()
 void QmlBackend::finishAutoRegister(const ChiakiRegisteredHost &host)
 {
     QString nickname(host.server_nickname);
-    if(!regist_dialog_server.discovery_host.ps5 && regist_dialog_server.discovery_host.host_name != nickname)
+    bool is_ps5 = chiaki_target_is_ps5(session_info.target) || regist_dialog_server.discovery_host.ps5;
+    if(!is_ps5 && !regist_dialog_server.discovery_host.host_name.isEmpty() && regist_dialog_server.discovery_host.host_name != nickname)
     {
         emit error(tr("PS4 Console Not Main"), tr("Can't proceed...%1 is not your main PS4 console in PSN").arg(regist_dialog_server.discovery_host.host_name));
         return;
     }
     settings->AddRegisteredHost(host);
+    settings->Sync();
+    fprintf(stdout, "NOCTIS_AUTOREGIST_OK:%s\n", nickname.toUtf8().constData());
+    fflush(stdout);
     setConnectState(PsnConnectState::RegistrationFinished);
     updatePsnHosts();
 }

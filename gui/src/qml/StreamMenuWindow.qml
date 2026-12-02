@@ -80,7 +80,15 @@ Window {
 
         Rectangle {
             anchors.fill: parent
-            color: "#2b2b2b"
+            color: "#ec0b1224"
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 2
+                color: "#38bdf8"
+                opacity: 0.75
+            }
         }
 
         RowLayout {

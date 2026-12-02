@@ -2550,7 +2550,34 @@ QmlMainWindow::QmlMainWindow(const StreamSessionConnectInfo &connect_info)
     else if (connect_info.stretch)
         setVideoMode(VideoMode::Stretch);
 
-    connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit);
+    if (connect_info.auto_regist) {
+        connect(backend, &QmlBackend::connectStateChanged, qGuiApp, [this]() {
+            auto st = backend->connectState();
+            if (st == QmlBackend::PsnConnectState::RegistrationFinished) {
+                qGuiApp->exit(0);
+            } else if (st == QmlBackend::PsnConnectState::ConnectFailed
+                       || st == QmlBackend::PsnConnectState::ConnectFailedStart
+                       || st == QmlBackend::PsnConnectState::ConnectFailedConsoleUnreachable) {
+                qGuiApp->exit(2);
+            }
+        });
+    } else if (!connect_info.duid.isEmpty()) {
+        connect(backend, &QmlBackend::connectStateChanged, qGuiApp, [this]() {
+            auto st = backend->connectState();
+            if (st == QmlBackend::PsnConnectState::ConnectFailed
+                || st == QmlBackend::PsnConnectState::ConnectFailedStart
+                || st == QmlBackend::PsnConnectState::ConnectFailedConsoleUnreachable) {
+                qGuiApp->exit(2);
+            }
+        });
+    }
+    if (session)
+        connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit);
+    else
+        connect(backend, &QmlBackend::sessionChanged, qGuiApp, [this](StreamSession *s) {
+            if (s)
+                connect(s, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit);
+        });
 }
 
 QmlMainWindow::~QmlMainWindow()
